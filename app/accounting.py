@@ -625,39 +625,55 @@ def infer_normalized_concept_from_detail(raw_concept, raw_detail, transaction_ty
     return concept_clean
 
 
+def _query_active_db_concept_rules(user=None, using="default"):
+    """
+    Consulta directamente en PostgreSQL (tabla reglas_mapeo_contable) las reglas de
+    conceptos activas (globales y espec?ficas del usuario), sembrando la tabla base
+    ?nicamente si a?n no existen registros en ReglaMapeoContable.
+    """
+    from .models import ReglaMapeoContable
+    from django.db.models import Q
+
+    if not ReglaMapeoContable.objects.using(using).exists():
+        ensure_base_chart_and_rules(using=using)
+
+    user_filter = Q(user__isnull=True)
+    if user is not None and getattr(user, "id", None):
+        user_filter |= Q(user_id=user.id)
+
+    return list(
+        ReglaMapeoContable.objects.using(using)
+        .filter(user_filter, activa=True)
+        .exclude(concept_key="*")
+        .order_by("id")
+        .values_list("concept_key", "display_concept")
+    )
+
+
+def get_available_concepts_list(user=None, using="default"):
+    """
+    Retorna la lista ordenada de conceptos disponibles (display_concept) le?da
+    directamente desde la tabla `reglas_mapeo_contable` de PostgreSQL.
+    """
+    seen = set()
+    concepts = []
+    for _, disp in _query_active_db_concept_rules(user=user, using=using):
+        norm = normalize_accounting_key(disp)
+        if norm and norm not in seen:
+            seen.add(norm)
+            concepts.append(disp)
+    return concepts
+
+
 def get_available_concepts_catalog(user=None, using="default"):
     """
-    Retorna un diccionario {clave_normalizada: display_concept} con todos los conceptos
-    habilitados en el cat?logo base y en las reglas activas de la base de datos.
+    Retorna un diccionario {clave_normalizada: display_concept} construido directamente
+    desde los registros activos de `ReglaMapeoContable` en la base de datos.
     """
     catalog = {}
-    for rule in BASE_MAPPING_RULES:
-        c_key = rule["concept_key"]
-        if c_key == "*":
-            continue
-        disp = rule["display_concept"]
+    for c_key, disp in _query_active_db_concept_rules(user=user, using=using):
         catalog[normalize_accounting_key(c_key)] = disp
         catalog[normalize_accounting_key(disp)] = disp
-
-    try:
-        from .models import ReglaMapeoContable
-        from django.db.models import Q
-
-        user_filter = Q(user__isnull=True)
-        if user is not None and getattr(user, "id", None):
-            user_filter |= Q(user_id=user.id)
-        db_rules = (
-            ReglaMapeoContable.objects.using(using)
-            .filter(user_filter, activa=True)
-            .exclude(concept_key="*")
-            .values_list("concept_key", "display_concept")
-        )
-        for c_key, disp in db_rules:
-            catalog[normalize_accounting_key(c_key)] = disp
-            catalog[normalize_accounting_key(disp)] = disp
-    except Exception:
-        pass
-
     return catalog
 
 

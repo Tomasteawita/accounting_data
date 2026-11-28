@@ -791,6 +791,12 @@ class TransactionForm(forms.ModelForm):
                 kwargs["data"] = mutable
 
         super().__init__(*args, **kwargs)
+        if (
+            self.user is not None
+            and getattr(self.user, "is_authenticated", False)
+            and not self.instance.user_id
+        ):
+            self.instance.user = self.user
         self.fields["vertical"].required = False
         self.fields["detail"].required = False
         self.fields["currency"].required = False
