@@ -2336,3 +2336,62 @@ class AccountingDoubleEntryEngineTests(TestCase):
             res_html,
             '<option value="Cuota Alumnos" selected>Cuota Alumnos</option>',
         )
+
+        # 6. Las opciones del <select name="concept"> provienen 100% de ReglaMapeoContable en PostgreSQL:
+        #    crear una nueva regla activa en DB la habilita en UI y validacion; desactivarla la quita y bloquea.
+        cuenta_servicios = PlanCuentas.objects.get(codigo="4.1.01.02")
+        nueva_regla = ReglaMapeoContable.objects.create(
+            user=self.user,
+            transaction_type="INGRESO",
+            concept_key="sponsors corporativos",
+            display_concept="Sponsors Corporativos",
+            cuenta_contable=cuenta_servicios,
+            es_operativo_pnl=True,
+            activa=True,
+        )
+        res_html_new = self.client.get(self.tx_url)
+        self.assertContains(
+            res_html_new,
+            '<option value="Sponsors Corporativos" >Sponsors Corporativos</option>',
+        )
+        res_save_new = self.client.post(
+            self.tx_url,
+            data=json.dumps(
+                {
+                    "action": "create",
+                    "date": "2026-11-11",
+                    "vertical": self.v_gimnasio.id,
+                    "transaction_type": "INGRESO",
+                    "concept": "Sponsors Corporativos",
+                    "amount": "250000.00",
+                    "currency": "ARS",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(res_save_new.status_code, 201)
+
+        # Desactivar la regla en DB -> desaparece del <select> y ya no permite guardar nuevas transacciones con ese concepto
+        nueva_regla.activa = False
+        nueva_regla.save(update_fields=["activa"])
+        res_html_deact = self.client.get(self.tx_url)
+        self.assertNotContains(
+            res_html_deact,
+            '<option value="Sponsors Corporativos" >Sponsors Corporativos</option>',
+        )
+        res_save_deact = self.client.post(
+            self.tx_url,
+            data=json.dumps(
+                {
+                    "action": "create",
+                    "date": "2026-11-12",
+                    "vertical": self.v_gimnasio.id,
+                    "transaction_type": "INGRESO",
+                    "concept": "Sponsors Corporativos",
+                    "amount": "100000.00",
+                    "currency": "ARS",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(res_save_deact.status_code, 400)
