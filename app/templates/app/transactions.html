@@ -95,10 +95,24 @@
         {% endfor %}
     </datalist>
 
+    <datalist id="concepts-datalist">
+        {% for concept_name in suggested_concepts %}
+            <option value="{{ concept_name }}"></option>
+        {% endfor %}
+    </datalist>
+
     <script id="active-verticals-data" type="application/json">
         [
             {% for v in active_verticals %}
             {"id": {{ v.id }}, "title": "{{ v.title|escapejs }}"}{% if not forloop.last %},{% endif %}
+            {% endfor %}
+        ]
+    </script>
+
+    <script id="available-concepts-data" type="application/json">
+        [
+            {% for concept_name in suggested_concepts %}
+            "{{ concept_name|escapejs }}"{% if not forloop.last %},{% endif %}
             {% endfor %}
         ]
     </script>
@@ -117,6 +131,8 @@
                         <th scope="col" class="col-detail">Detalle</th>
                         <th scope="col" class="col-amount">Monto</th>
                         <th scope="col" class="col-currency">Moneda</th>
+                        <th scope="col" class="col-method">Medio</th>
+                        <th scope="col" class="col-status">Estado</th>
                         <th scope="col" class="col-actions">Acciones</th>
                     </tr>
                 </thead>
@@ -138,7 +154,7 @@
                                 aria-label="Fecha">
                         </td>
                         <td class="cell-vertical">
-                            <select name="vertical" class="sheet-select" disabled aria-label="Vertical">
+                            <select name="vertical" class="sheet-select" disabled required aria-label="Vertical">
                                 <option value="" {% if not tx.vertical_id %}selected{% endif %}>— Sin vertical —</option>
                                 {% for v in active_verticals %}
                                     <option value="{{ v.id }}" {% if tx.vertical_id == v.id %}selected{% endif %}>{{ v.title }}</option>
@@ -158,6 +174,7 @@
                             <input
                                 type="text"
                                 name="concept"
+                                list="concepts-datalist"
                                 class="sheet-input"
                                 value="{{ tx.concept }}"
                                 maxlength="150"
@@ -208,6 +225,19 @@
                                 <option value="USD" {% if tx.currency == 'USD' %}selected{% endif %}>USD</option>
                             </select>
                         </td>
+                        <td class="cell-method">
+                            <select name="payment_method" class="sheet-select" disabled aria-label="Medio de pago">
+                                <option value="BANCO" {% if tx.payment_method == 'BANCO' or not tx.payment_method %}selected{% endif %}>Banco</option>
+                                <option value="EFECTIVO" {% if tx.payment_method == 'EFECTIVO' %}selected{% endif %}>Efectivo</option>
+                                <option value="BILLETERA" {% if tx.payment_method == 'BILLETERA' %}selected{% endif %}>Billetera</option>
+                            </select>
+                        </td>
+                        <td class="cell-status">
+                            <select name="payment_status" class="sheet-select" disabled aria-label="Estado de pago">
+                                <option value="REALIZADO" {% if tx.payment_status == 'REALIZADO' or not tx.payment_status %}selected{% endif %}>Cobrado/Pagado</option>
+                                <option value="PENDIENTE" {% if tx.payment_status == 'PENDIENTE' %}selected{% endif %}>Pendiente</option>
+                            </select>
+                        </td>
                         <td class="cell-actions">
                             <div class="row-actions-group">
                                 <button type="button" class="btn-row-action btn-edit-row">Modificar</button>
@@ -217,7 +247,7 @@
                     </tr>
                     {% empty %}
                     <tr id="empty-sheet-row" class="sheet-empty-row">
-                        <td colspan="9" class="sheet-empty-cell">
+                        <td colspan="11" class="sheet-empty-cell">
                             No existen transacciones registradas. Presione <strong>+ Agregar Fila</strong> o importe un archivo CSV/Excel.
                         </td>
                     </tr>
@@ -477,7 +507,7 @@
             tr.id = "empty-sheet-row";
             tr.className = "sheet-empty-row";
             var td = document.createElement("td");
-            td.colSpan = 9;
+            td.colSpan = 11;
             td.className = "sheet-empty-cell";
             td.innerHTML = "No existen transacciones registradas. Presione <strong>+ Agregar Fila</strong> o importe un archivo CSV/Excel.";
             tr.appendChild(td);
@@ -536,6 +566,8 @@
         var detailVal = txData.detail || "";
         var amountVal = txData.amount !== undefined && txData.amount !== null ? String(txData.amount) : "";
         var currencyVal = txData.currency || "ARS";
+        var methodVal = txData.payment_method || "BANCO";
+        var statusVal = txData.payment_status || "REALIZADO";
         var disabledAttr = isNew ? "" : "disabled";
 
         tr.innerHTML =
@@ -543,7 +575,7 @@
                 '<input type="date" name="date" class="sheet-input" value="' + dateVal + '" ' + disabledAttr + ' required aria-label="Fecha">' +
             "</td>" +
             '<td class="cell-vertical">' +
-                '<select name="vertical" class="sheet-select" ' + disabledAttr + ' aria-label="Vertical">' +
+                '<select name="vertical" class="sheet-select" ' + disabledAttr + ' required aria-label="Vertical">' +
                     buildVerticalOptionsHTML(txData, isNew) +
                 "</select>" +
             "</td>" +
@@ -554,7 +586,7 @@
                 "</select>" +
             "</td>" +
             '<td class="cell-concept">' +
-                '<input type="text" name="concept" class="sheet-input" maxlength="150" placeholder="Tipo de ingreso/gasto" ' + disabledAttr + ' required aria-label="Concepto">' +
+                '<input type="text" name="concept" list="concepts-datalist" class="sheet-input" maxlength="150" placeholder="Tipo de ingreso/gasto" ' + disabledAttr + ' required aria-label="Concepto">' +
             "</td>" +
             '<td class="cell-client">' +
                 '<input type="text" name="client" list="clients-datalist" class="sheet-input" maxlength="150" placeholder="Nombre de cliente" ' + disabledAttr + ' aria-label="Cliente">' +
@@ -569,6 +601,19 @@
                 '<select name="currency" class="sheet-select" ' + disabledAttr + ' aria-label="Moneda">' +
                     '<option value="ARS"' + (currencyVal === "ARS" ? " selected" : "") + ">ARS</option>" +
                     '<option value="USD"' + (currencyVal === "USD" ? " selected" : "") + ">USD</option>" +
+                "</select>" +
+            "</td>" +
+            '<td class="cell-method">' +
+                '<select name="payment_method" class="sheet-select" ' + disabledAttr + ' aria-label="Medio de pago">' +
+                    '<option value="BANCO"' + (methodVal === "BANCO" ? " selected" : "") + ">Banco</option>" +
+                    '<option value="EFECTIVO"' + (methodVal === "EFECTIVO" ? " selected" : "") + ">Efectivo</option>" +
+                    '<option value="BILLETERA"' + (methodVal === "BILLETERA" ? " selected" : "") + ">Billetera</option>" +
+                "</select>" +
+            "</td>" +
+            '<td class="cell-status">' +
+                '<select name="payment_status" class="sheet-select" ' + disabledAttr + ' aria-label="Estado de pago">' +
+                    '<option value="REALIZADO"' + (statusVal === "REALIZADO" ? " selected" : "") + ">Cobrado/Pagado</option>" +
+                    '<option value="PENDIENTE"' + (statusVal === "PENDIENTE" ? " selected" : "") + ">Pendiente</option>" +
                 "</select>" +
             "</td>" +
             '<td class="cell-actions">' +
@@ -612,6 +657,8 @@
         var detailInput = tr.querySelector("input[name='detail']");
         var amountInput = tr.querySelector("input[name='amount']");
         var currencySelect = tr.querySelector("select[name='currency']");
+        var methodSelect = tr.querySelector("select[name='payment_method']");
+        var statusSelect = tr.querySelector("select[name='payment_status']");
 
         return {
             id: idVal ? parseInt(idVal, 10) : null,
@@ -622,7 +669,9 @@
             client: clientInput ? clientInput.value.trim() : "",
             detail: detailInput ? detailInput.value.trim() : "",
             amount: amountInput ? amountInput.value.trim() : "",
-            currency: currencySelect ? currencySelect.value : "ARS"
+            currency: currencySelect ? currencySelect.value : "ARS",
+            payment_method: methodSelect ? methodSelect.value : "BANCO",
+            payment_status: statusSelect ? statusSelect.value : "REALIZADO"
         };
     }
 
@@ -642,7 +691,9 @@
                     client_name: "",
                     detail: "",
                     amount: "",
-                    currency: "ARS"
+                    currency: "ARS",
+                    payment_method: "BANCO",
+                    payment_status: "REALIZADO"
                 },
                 true
             );
@@ -761,9 +812,54 @@
                 return;
             }
 
+            function normalizeConceptJsKey(val) {
+                var s = String(val || "").trim().toLowerCase();
+                if (s.normalize) {
+                    s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                }
+                return s.replace(/\s+/g, " ");
+            }
+
+            var availableConceptsMap = {};
+            var conceptsOpts = document.querySelectorAll("#concepts-datalist option");
+            for (var cIdx = 0; cIdx < conceptsOpts.length; cIdx++) {
+                var optVal = (conceptsOpts[cIdx].value || "").trim();
+                if (optVal) {
+                    availableConceptsMap[normalizeConceptJsKey(optVal)] = optVal;
+                }
+            }
+
             var payloadRows = [];
             for (var i = 0; i < dirtyRows.length; i++) {
-                payloadRows.push(extractRowPayload(dirtyRows[i]));
+                var currentTr = dirtyRows[i];
+                var rowPayload = extractRowPayload(currentTr);
+
+                if (!rowPayload.vertical) {
+                    var vertField = currentTr.querySelector("select[name='vertical']");
+                    if (vertField) vertField.focus();
+                    showBanner(
+                        "Error de validaci\u00f3n (Fila " + (i + 1) + "): Debe seleccionar una vertical de negocio activa antes de guardar.",
+                        true
+                    );
+                    return;
+                }
+
+                var normConcept = normalizeConceptJsKey(rowPayload.concept);
+                if (!normConcept || !availableConceptsMap[normConcept]) {
+                    var conceptField = currentTr.querySelector("input[name='concept']");
+                    if (conceptField) conceptField.focus();
+                    showBanner(
+                        "Error de validaci\u00f3n (Fila " + (i + 1) + "): El concepto '" + (rowPayload.concept || "") + "' no se encuentra dentro de las opciones disponibles.",
+                        true
+                    );
+                    return;
+                }
+
+                rowPayload.concept = availableConceptsMap[normConcept];
+                var conceptEl = currentTr.querySelector("input[name='concept']");
+                if (conceptEl) conceptEl.value = rowPayload.concept;
+
+                payloadRows.push(rowPayload);
             }
 
             saveAllBtn.disabled = true;

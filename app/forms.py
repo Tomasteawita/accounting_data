@@ -16,6 +16,7 @@ from django.contrib.auth.forms import (
 from django.db.models import Q
 from django.template import loader
 
+from .accounting import validate_and_normalize_concept
 from .models import (
     Client,
     Cliente,
@@ -581,12 +582,66 @@ def resolve_user_vertical_input(user, raw_value, instance=None):
     return "__INVALID_VERTICAL__"
 
 
+def normalize_payment_method_input(raw_val):
+    """Normaliza la entrada de medio de pago a BANCO, EFECTIVO o BILLETERA."""
+    val = str(raw_val or "").strip().upper()
+    if not val or val in (
+        "BANCO",
+        "BANCOS",
+        "TRANSFERENCIA",
+        "BCO",
+        "CUENTA CORRIENTE",
+        "CAJA DE AHORRO",
+        "BANK",
+    ):
+        return Transaction.PaymentMethod.BANK
+    if val in ("EFECTIVO", "CAJA", "CAJA EFECTIVO", "CASH", "CONTADO EFECTIVO"):
+        return Transaction.PaymentMethod.CASH
+    if val in (
+        "BILLETERA",
+        "BILLETERA VIRTUAL",
+        "BILLETERAS",
+        "MP",
+        "MERCADO PAGO",
+        "MERCADOPAGO",
+        "WALLET",
+    ):
+        return Transaction.PaymentMethod.WALLET
+    return val
+
+
+def normalize_payment_status_input(raw_val):
+    """Normaliza la entrada de estado de pago a REALIZADO o PENDIENTE."""
+    val = str(raw_val or "").strip().upper()
+    if not val or val in (
+        "REALIZADO",
+        "COBRADO",
+        "PAGADO",
+        "COBRADO / PAGADO",
+        "COBRADO/PAGADO",
+        "CONTADO",
+        "PAID",
+        "CONFIRMADO",
+    ):
+        return Transaction.PaymentStatus.PAID
+    if val in (
+        "PENDIENTE",
+        "CTA CTE",
+        "CTA. CTE.",
+        "CUENTA CORRIENTE",
+        "A COBRAR",
+        "A PAGAR",
+        "PENDING",
+    ):
+        return Transaction.PaymentStatus.PENDING
+    return val
+
+
 class TransactionForm(forms.ModelForm):
     """
-    ModelForm para la creación y edición de registros de Transaction con la estructura
-    contable de 8 campos: Fecha, Vertical (FK PROTECT), Tipo, Concepto, Cliente, Detalle, Monto y Moneda.
-    Valida estrictamente que la vertical seleccionada pertenezca al usuario y esté activa,
-    salvo cuando se preserva la vertical histórica inactiva de una transacción ya existente.
+    ModelForm para la creación y edición de registros de Transaction.
+    Mantiene la captura simple de los 8 campos base y añade Medio de Pago, Estado de Pago
+    y Fecha de Operación con valores por defecto inteligentes para alimentar la partida doble.
     """
 
     vertical = VerticalChoiceField(
@@ -610,6 +665,9 @@ class TransactionForm(forms.ModelForm):
             "detail",
             "amount",
             "currency",
+            "payment_method",
+            "payment_status",
+            "payment_date",
         )
         widgets = {
             "date": forms.DateInput(
@@ -623,6 +681,7 @@ class TransactionForm(forms.ModelForm):
                 attrs={
                     "class": "sheet-input",
                     "placeholder": "Tipo de ingreso o gasto",
+                    "list": "concepts-datalist",
                 },
             ),
             "client": forms.Select(
@@ -644,6 +703,16 @@ class TransactionForm(forms.ModelForm):
             ),
             "currency": forms.Select(
                 attrs={"class": "sheet-select"},
+            ),
+            "payment_method": forms.Select(
+                attrs={"class": "sheet-select"},
+            ),
+            "payment_status": forms.Select(
+                attrs={"class": "sheet-select"},
+            ),
+            "payment_date": forms.DateInput(
+                format="%Y-%m-%d",
+                attrs={"type": "date", "class": "sheet-input"},
             ),
         }
 
@@ -678,6 +747,13 @@ class TransactionForm(forms.ModelForm):
                 mutable["currency"] = Transaction.Currency.ARS
             elif raw_currency in ("USD", "U$S", "US$", "DOLAR", "DOLARES", "DÓLAR", "DÓLARES"):
                 mutable["currency"] = Transaction.Currency.USD
+
+            mutable["payment_method"] = normalize_payment_method_input(
+                mutable.get("payment_method")
+            )
+            mutable["payment_status"] = normalize_payment_status_input(
+                mutable.get("payment_status")
+            )
 
             raw_client = mutable.get("client")
             if not raw_client and mutable.get("client_name"):
@@ -721,6 +797,9 @@ class TransactionForm(forms.ModelForm):
         self.fields["detail"].required = False
         self.fields["currency"].required = False
         self.fields["client"].required = False
+        self.fields["payment_method"].required = False
+        self.fields["payment_status"].required = False
+        self.fields["payment_date"].required = False
         self.fields["client"].empty_label = "— Sin cliente —"
         self.fields["vertical"].empty_label = "— Sin vertical —"
 
@@ -754,7 +833,7 @@ class TransactionForm(forms.ModelForm):
     def clean_vertical(self):
         if self._rejected_inactive_vertical:
             raise forms.ValidationError(
-                "No se puede asignar una vertical dada de baja (inactiva) a la transacción."
+                "No se puede asignar una vertical dada de baja (inactiva) a la transacci\u00f3n."
             )
         if self._rejected_foreign_or_missing_vertical:
             raise forms.ValidationError(
@@ -762,14 +841,16 @@ class TransactionForm(forms.ModelForm):
             )
         vertical = self.cleaned_data.get("vertical")
         if vertical is None:
-            return None
+            raise forms.ValidationError(
+                "Debe seleccionar una vertical de negocio activa para la transacci\u00f3n."
+            )
         if self.user is not None and vertical.user_id != self.user.id:
             raise forms.ValidationError(
                 "La vertical seleccionada no pertenece a su cuenta."
             )
         if not vertical.is_active and vertical.id != self._original_vertical_id:
             raise forms.ValidationError(
-                "No se puede asignar una vertical dada de baja (inactiva) a la transacción."
+                "No se puede asignar una vertical dada de baja (inactiva) a la transacci\u00f3n."
             )
         return vertical
 
@@ -777,7 +858,21 @@ class TransactionForm(forms.ModelForm):
         concept = (self.cleaned_data.get("concept") or "").strip()
         if not concept:
             raise forms.ValidationError("El concepto es obligatorio.")
-        return concept
+        raw_detail = ""
+        if hasattr(self, "data") and self.data:
+            raw_detail = str(self.data.get("detail") or "")
+        tx_type = self.cleaned_data.get("transaction_type") or (
+            self.data.get("transaction_type") if hasattr(self, "data") and self.data else "INGRESO"
+        )
+        try:
+            return validate_and_normalize_concept(
+                concept,
+                transaction_type=tx_type,
+                user=self.user,
+                raw_detail=raw_detail,
+            )
+        except ValueError as err:
+            raise forms.ValidationError(str(err))
 
     def clean_detail(self):
         return (self.cleaned_data.get("detail") or "").strip()
@@ -790,11 +885,49 @@ class TransactionForm(forms.ModelForm):
             raise forms.ValidationError("La moneda debe ser ARS o USD.")
         return currency
 
+    def clean_payment_method(self):
+        method = normalize_payment_method_input(
+            self.cleaned_data.get("payment_method")
+        )
+        valid = {
+            Transaction.PaymentMethod.BANK,
+            Transaction.PaymentMethod.CASH,
+            Transaction.PaymentMethod.WALLET,
+        }
+        if method not in valid:
+            raise forms.ValidationError(
+                "El medio de pago debe ser BANCO, EFECTIVO o BILLETERA."
+            )
+        return method
+
+    def clean_payment_status(self):
+        status = normalize_payment_status_input(
+            self.cleaned_data.get("payment_status")
+        )
+        valid = {
+            Transaction.PaymentStatus.PAID,
+            Transaction.PaymentStatus.PENDING,
+        }
+        if status not in valid:
+            raise forms.ValidationError(
+                "El estado de pago debe ser REALIZADO o PENDIENTE."
+            )
+        return status
+
     def clean_amount(self):
         amount = self.cleaned_data.get("amount")
         if amount is None or amount <= Decimal("0.00"):
             raise forms.ValidationError("El monto debe ser mayor a cero.")
         return amount.quantize(Decimal("0.01"))
+
+    def clean(self):
+        cleaned = super().clean()
+        tx_date = cleaned.get("date")
+        p_status = cleaned.get("payment_status") or Transaction.PaymentStatus.PAID
+        p_date = cleaned.get("payment_date")
+        if p_status == Transaction.PaymentStatus.PAID and not p_date and tx_date:
+            cleaned["payment_date"] = tx_date
+        return cleaned
 
     def save(self, commit=True):
         instance = super().save(commit=False)
@@ -870,4 +1003,3 @@ class VerticalBulkUploadForm(TransactionBulkUploadForm):
             }
         ),
     )
-

@@ -974,6 +974,14 @@ body {
     width: 90px;
 }
 
+.col-method {
+    width: 115px;
+}
+
+.col-status {
+    width: 140px;
+}
+
 .col-actions {
     width: 165px;
 }

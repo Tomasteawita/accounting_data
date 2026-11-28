@@ -37,6 +37,12 @@ from django.utils.encoding import force_str
 from django.utils.http import urlsafe_base64_decode
 from django.views.decorators.http import require_http_methods
 
+from .accounting import (
+    BASE_MAPPING_RULES,
+    infer_normalized_concept_from_detail,
+    sync_transactions_batch,
+    validate_and_normalize_concept,
+)
 from .forms import (
     ClienteBulkUploadForm,
     ClienteForm,
@@ -49,6 +55,8 @@ from .forms import (
     TransactionForm,
     VerticalBulkUploadForm,
     VerticalForm,
+    normalize_payment_method_input,
+    normalize_payment_status_input,
 )
 from .models import (
     Client,
@@ -65,7 +73,7 @@ DEFAULT_PAGE_SIZE = 25
 MAX_PAGE_SIZE = 100
 ALLOWED_PAGE_SIZES = (25, 50, 100)
 
-NON_OPERATING_EXPENSE_CONCEPTS = {"deuda", "estructura"}
+NON_OPERATING_EXPENSE_CONCEPTS = {"deuda", "estructura", "equipamiento"}
 
 MONTH_HEADERS = [
     (1, "Ene"),
@@ -1567,6 +1575,15 @@ def _serialize_transaction(tx):
         "detail": tx.detail or "",
         "amount": f"{Decimal(tx.amount):.2f}",
         "currency": tx.currency or Transaction.Currency.ARS,
+        "payment_method": tx.payment_method or Transaction.PaymentMethod.BANK,
+        "payment_method_display": tx.get_payment_method_display(),
+        "payment_status": tx.payment_status or Transaction.PaymentStatus.PAID,
+        "payment_status_display": tx.get_payment_status_display(),
+        "payment_date": (
+            tx.payment_date.strftime("%Y-%m-%d")
+            if hasattr(tx.payment_date, "strftime")
+            else (str(tx.payment_date) if tx.payment_date else "")
+        ),
     }
 
 
@@ -1679,6 +1696,8 @@ def _process_in_memory_spreadsheet(uploaded_file, user):
             "detail": {"detalle", "detail", "descripcion", "description", "observacion", "nota"},
             "amount": {"monto", "importe", "amount", "valor", "total"},
             "currency": {"moneda", "currency", "divisa"},
+            "payment_method": {"medio", "medio_de_pago", "medio_pago", "payment_method", "cuenta"},
+            "payment_status": {"estado", "estado_de_pago", "estado_pago", "payment_status", "condicion"},
         }
         for orig_col in df.columns:
             norm_col = _normalize_header(orig_col)
@@ -1767,6 +1786,11 @@ def _process_in_memory_spreadsheet(uploaded_file, user):
                 if raw_detail.lower() in ("nan", "none"):
                     raw_detail = ""
 
+                if not raw_vertical_clean:
+                    raise ValueError(
+                        f"Fila {row_num}: Debe seleccionar una vertical de negocio activa para la transacci\u00f3n."
+                    )
+
                 vertical_obj = None
                 if raw_vertical_clean:
                     if raw_vertical_clean.isdigit():
@@ -1827,17 +1851,59 @@ def _process_in_memory_spreadsheet(uploaded_file, user):
                                 clients_by_name[client_key] = client_obj
                                 clients_by_id[client_obj.id] = client_obj
 
+                raw_method = (
+                    str(row[col_map["payment_method"]]).strip()
+                    if "payment_method" in col_map
+                    else "BANCO"
+                )
+                raw_status = (
+                    str(row[col_map["payment_status"]]).strip()
+                    if "payment_status" in col_map
+                    else "REALIZADO"
+                )
+                parsed_method = normalize_payment_method_input(raw_method)
+                if parsed_method not in (
+                    Transaction.PaymentMethod.BANK,
+                    Transaction.PaymentMethod.CASH,
+                    Transaction.PaymentMethod.WALLET,
+                ):
+                    parsed_method = Transaction.PaymentMethod.BANK
+
+                parsed_status = normalize_payment_status_input(raw_status)
+                if parsed_status not in (
+                    Transaction.PaymentStatus.PAID,
+                    Transaction.PaymentStatus.PENDING,
+                ):
+                    parsed_status = Transaction.PaymentStatus.PAID
+
+                try:
+                    normalized_concept = validate_and_normalize_concept(
+                        raw_concept,
+                        transaction_type=parsed_type,
+                        user=user,
+                        raw_detail=raw_detail,
+                    )
+                except ValueError as err:
+                    raise ValueError(f"Fila {row_num}: {err}") from err
+
                 transactions_to_create.append(
                     Transaction(
                         user=user,
                         date=parsed_date,
                         vertical=vertical_obj,
                         transaction_type=parsed_type,
-                        concept=raw_concept[:150],
+                        concept=normalized_concept[:150],
                         client=client_obj,
                         detail=raw_detail[:255],
                         amount=parsed_amount,
                         currency=parsed_currency,
+                        payment_method=parsed_method,
+                        payment_status=parsed_status,
+                        payment_date=(
+                            parsed_date
+                            if parsed_status == Transaction.PaymentStatus.PAID
+                            else None
+                        ),
                     )
                 )
 
@@ -1847,6 +1913,7 @@ def _process_in_memory_spreadsheet(uploaded_file, user):
             created = Transaction.objects.bulk_create(
                 transactions_to_create, batch_size=500
             )
+            sync_transactions_batch(created)
         return created
     finally:
         if df is not None:
@@ -2180,6 +2247,11 @@ def transactions_view(request):
         active_verticals = Vertical.objects.filter(
             user=request.user, is_active=True
         ).order_by("title")
+        suggested_concepts = [
+            rule["display_concept"]
+            for rule in BASE_MAPPING_RULES
+            if rule["concept_key"] != "*"
+        ]
         form = TransactionForm(user=request.user)
         upload_form = TransactionBulkUploadForm()
         return render(
@@ -2193,6 +2265,7 @@ def transactions_view(request):
                 "allowed_page_sizes": ALLOWED_PAGE_SIZES,
                 "clients": clients,
                 "active_verticals": active_verticals,
+                "suggested_concepts": suggested_concepts,
                 "form": form,
                 "upload_form": upload_form,
             },

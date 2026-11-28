@@ -19,7 +19,21 @@ from django.urls import reverse
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 
-from .models import Client, Cliente, Transaction, Vertical
+from django.core.exceptions import ValidationError
+from django.core.management import call_command
+from django.db.models import Sum
+
+from .models import (
+    Asiento,
+    AsientoDetalle,
+    Client,
+    Cliente,
+    PeriodoContable,
+    PlanCuentas,
+    ReglaMapeoContable,
+    Transaction,
+    Vertical,
+)
 
 CustomUser = get_user_model()
 
@@ -548,7 +562,7 @@ class TransactionModuleTests(TestCase):
                     "date": "2026-11-09",
                     "vertical": "Inversiones Balanz",
                     "transaction_type": "INGRESO",
-                    "concept": "Honorarios Estructuración",
+                    "concept": "Honorarios Mensuales",
                     "client": self.client_obj.id,
                     "detail": "Cartera dolarizada",
                     "amount": "1200.00",
@@ -575,7 +589,7 @@ class TransactionModuleTests(TestCase):
                             "date": "2026-11-09",
                             "vertical": "Inversiones Balanz",
                             "transaction_type": "INGRESO",
-                            "concept": "Honorarios Estructuración",
+                            "concept": "Honorarios Mensuales",
                             "client": "Corporación Austral",
                             "detail": "Confirmado en cuenta",
                             "amount": "1250.00",
@@ -613,8 +627,8 @@ class TransactionModuleTests(TestCase):
         self.client.force_login(self.user)
         csv_content = (
             "Fecha,Vertical,Tipo,Concepto,Cliente,Detalle,Monto,Moneda\n"
-            "2026-11-01,Consultoría,Ingreso,Abono Mensual,Cliente Norte,Cuota 1 de 6,\"$ 250.000,50\",ARS\n"
-            "2026-11-02,Infraestructura,Gasto,Servidores,,Instancia t4g.small,15.00,USD\n"
+            "2026-11-01,Consultoría,Ingreso,Honorarios Mensuales,Cliente Norte,Cuota 1 de 6,\"$ 250.000,50\",ARS\n"
+            "2026-11-02,Infraestructura,Gasto,Licencias Software,,Instancia t4g.small,15.00,USD\n"
         ).encode("utf-8")
         uploaded = SimpleUploadedFile(
             "flujo_noviembre.csv", csv_content, content_type="text/csv"
@@ -759,7 +773,7 @@ class TransactionModuleTests(TestCase):
                     date="2026-11-05",
                     vertical="Consultoría",
                     transaction_type=Transaction.TransactionType.INCOME,
-                    concept="Abono Noviembre",
+                    concept="Honorarios Mensuales",
                     client=self.client_obj,
                     detail="Factura A-001",
                     amount=Decimal("185000.50"),
@@ -770,7 +784,7 @@ class TransactionModuleTests(TestCase):
                     date="2026-11-15",
                     vertical="Infraestructura",
                     transaction_type=Transaction.TransactionType.EXPENSE,
-                    concept="Servidor Cloud",
+                    concept="Licencias Software",
                     client=None,
                     detail="Instancia EC2",
                     amount=Decimal("42.75"),
@@ -818,14 +832,14 @@ class TransactionModuleTests(TestCase):
         self.assertEqual(len(df), 2)
         self.assertEqual(df.iloc[0]["Fecha"], "2026-11-05")
         self.assertEqual(df.iloc[0]["Tipo"], "Ingreso")
-        self.assertEqual(df.iloc[0]["Concepto"], "Abono Noviembre")
+        self.assertEqual(df.iloc[0]["Concepto"], "Honorarios Mensuales")
         self.assertEqual(df.iloc[0]["Cliente"], "Corporación Austral")
         self.assertEqual(df.iloc[0]["Monto"], "185000.50")
         self.assertEqual(df.iloc[0]["Moneda"], "ARS")
 
         self.assertEqual(df.iloc[1]["Fecha"], "2026-11-15")
         self.assertEqual(df.iloc[1]["Tipo"], "Gasto")
-        self.assertEqual(df.iloc[1]["Concepto"], "Servidor Cloud")
+        self.assertEqual(df.iloc[1]["Concepto"], "Licencias Software")
         self.assertEqual(df.iloc[1]["Cliente"], "")
         self.assertEqual(df.iloc[1]["Monto"], "42.75")
         self.assertEqual(df.iloc[1]["Moneda"], "USD")
@@ -850,10 +864,10 @@ class TransactionModuleTests(TestCase):
             Transaction.objects.filter(user=self.user).order_by("date", "id")
         )
         self.assertEqual(len(reimported), 2)
-        self.assertEqual(reimported[0].concept, "Abono Noviembre")
+        self.assertEqual(reimported[0].concept, "Honorarios Mensuales")
         self.assertEqual(reimported[0].client_id, self.client_obj.id)
         self.assertEqual(reimported[0].amount, Decimal("185000.50"))
-        self.assertEqual(reimported[1].concept, "Servidor Cloud")
+        self.assertEqual(reimported[1].concept, "Licencias Software")
         self.assertEqual(reimported[1].transaction_type, Transaction.TransactionType.EXPENSE)
         self.assertEqual(reimported[1].amount, Decimal("42.75"))
         self.assertEqual(reimported[1].currency, Transaction.Currency.USD)
@@ -1593,7 +1607,7 @@ class VerticalsModuleAndIntegrityTests(TestCase):
             date="2026-11-15",
             vertical=v_active,
             transaction_type=Transaction.TransactionType.INCOME,
-            concept="Venta Válida",
+            concept="Venta de Bienes",
             amount=Decimal("2500.00"),
             currency=Transaction.Currency.ARS,
         )
@@ -1606,7 +1620,7 @@ class VerticalsModuleAndIntegrityTests(TestCase):
                     "date": "2026-11-15",
                     "vertical": v_inactive.id,
                     "transaction_type": "INGRESO",
-                    "concept": "Venta Válida",
+                    "concept": "Venta de Bienes",
                     "amount": "2500.00",
                     "currency": "ARS",
                 }
@@ -1634,7 +1648,7 @@ class VerticalsModuleAndIntegrityTests(TestCase):
             date="2025-06-10",
             vertical=v_hist,
             transaction_type=Transaction.TransactionType.INCOME,
-            concept="Cobro Histórico",
+            concept="Honorarios Mensuales",
             detail="Detalle original",
             amount=Decimal("85000.00"),
             currency=Transaction.Currency.ARS,
@@ -1661,7 +1675,7 @@ class VerticalsModuleAndIntegrityTests(TestCase):
                             "date": "2025-06-10",
                             "vertical": v_hist.id,
                             "transaction_type": "INGRESO",
-                            "concept": "Cobro Histórico Ajustado",
+                            "concept": "Otros Ingresos",
                             "client": "",
                             "detail": "Detalle editado sin perder vertical inactiva",
                             "amount": "90000.00",
@@ -1675,7 +1689,7 @@ class VerticalsModuleAndIntegrityTests(TestCase):
         self.assertEqual(res_edit.status_code, 200)
         tx.refresh_from_db()
         self.assertEqual(tx.vertical_id, v_hist.id)
-        self.assertEqual(tx.concept, "Cobro Histórico Ajustado")
+        self.assertEqual(tx.concept, "Otros Ingresos")
         self.assertEqual(tx.amount, Decimal("90000.00"))
 
         # 3. Al exportar transacciones a Excel, se preserva el nombre de la vertical histórica
@@ -1767,7 +1781,7 @@ class VerticalsModuleAndIntegrityTests(TestCase):
         # 2. Importar fila con vertical inexistente debe fallar indicando fila y motivo, sin crear verticales fantasma
         csv_missing_vert = (
             "Fecha,Vertical,Tipo,Concepto,Cliente,Detalle,Monto,Moneda\n"
-            "2026-11-01,Vertical Fantasma,Ingreso,Abono,Cliente A,Detalle,1000.00,ARS\n"
+            "2026-11-01,Vertical Fantasma,Ingreso,Honorarios Mensuales,Cliente A,Detalle,1000.00,ARS\n"
         ).encode("utf-8")
         res_missing = self.client.post(
             self.tx_url,
@@ -1790,7 +1804,7 @@ class VerticalsModuleAndIntegrityTests(TestCase):
         # 3. Importar fila con vertical dada de baja (is_active=False) debe ser rechazado con error descriptivo
         csv_inactive_vert = (
             "Fecha,Vertical,Tipo,Concepto,Cliente,Detalle,Monto,Moneda\n"
-            "2026-11-01,  UNIDAD CERRADA ,Ingreso,Abono,Cliente A,Detalle,1000.00,ARS\n"
+            "2026-11-01,  UNIDAD CERRADA ,Ingreso,Honorarios Mensuales,Cliente A,Detalle,1000.00,ARS\n"
         ).encode("utf-8")
         res_inact = self.client.post(
             self.tx_url,
@@ -1810,7 +1824,7 @@ class VerticalsModuleAndIntegrityTests(TestCase):
         # 4. Importar fila con vertical activa (comparación case-insensitive y sin espacios sobrantes) tiene éxito
         csv_valid_vert = (
             "Fecha,Vertical,Tipo,Concepto,Cliente,Detalle,Monto,Moneda\n"
-            "2026-11-01,  consultoria  ,Ingreso,Abono,Cliente A,Detalle,1000.00,ARS\n"
+            "2026-11-01,  consultoria  ,Ingreso,Honorarios Mensuales,Cliente A,Detalle,1000.00,ARS\n"
         ).encode("utf-8")
         res_valid = self.client.post(
             self.tx_url,
@@ -1948,3 +1962,365 @@ class VerticalsModuleAndIntegrityTests(TestCase):
         self.assertEqual(original_ids, reactivated_ids)
 
 
+
+
+class AccountingDoubleEntryEngineTests(TestCase):
+    """
+    12. Pruebas integrales para el Motor Contable de Partida Doble (RT 41 / RT 8 y 9):
+        - Sembrado autom?tico de las 34 cuentas del Plan de Cuentas y reglas de mapeo.
+        - Generaci?n autom?tica de Asiento y AsientoDetalle (Debe == Haber) al crear,
+          editar, importar por CSV/Excel o guardar en lote transacciones desde la UI simple.
+        - Mapeo determin?stico por Medio de Pago (BANCO -> 1.1.01.02, EFECTIVO -> 1.1.01.01,
+          BILLETERA -> 1.1.01.03) y Estado de Pago (PENDIENTE -> 1.1.03.01 Deudores por Ventas,
+          2.1.01.01 Proveedores o 2.1.03.01 Remuneraciones a Pagar).
+        - Normalizaci?n sem?ntica de 'Otros gastos' seg?n detalle (ej. 'discos nuevos' -> Equipamiento -> 1.2.01.02).
+        - Bloqueo contable cuando el PeriodoContable se encuentra CERRADO.
+        - Idempotencia del comando `python manage.py sync_accounting`.
+    """
+
+    def setUp(self):
+        self.user = CustomUser.objects.create_user(
+            email="contabilidad@empresa.com",
+            password="ContrasenaFuerte2026!",
+            is_active=True,
+        )
+        self.v_gimnasio = Vertical.objects.create(
+            user=self.user, title="Gimnasio Presencial", is_active=True
+        )
+        self.tx_url = reverse("app:transactions")
+
+    def test_chart_of_accounts_seeded_with_34_rt41_accounts(self):
+        self.assertEqual(PlanCuentas.objects.count(), 34)
+        self.assertTrue(PlanCuentas.objects.filter(codigo="1.1.01.01").exists())
+        self.assertTrue(PlanCuentas.objects.filter(codigo="1.2.01.02").exists())
+        self.assertTrue(PlanCuentas.objects.filter(codigo="4.1.01.02").exists())
+        self.assertTrue(PlanCuentas.objects.filter(codigo="5.2.01.01").exists())
+        self.assertGreaterEqual(ReglaMapeoContable.objects.count(), 20)
+
+    def test_simple_ui_creation_and_update_generates_balanced_double_entry_journal(
+        self,
+    ):
+        self.client.force_login(self.user)
+
+        # 1. Ingreso cobrado por Billetera Virtual (Cuota Alumnos)
+        res_income = self.client.post(
+            self.tx_url,
+            data=json.dumps(
+                {
+                    "action": "create",
+                    "date": "2026-10-05",
+                    "vertical": self.v_gimnasio.id,
+                    "transaction_type": "INGRESO",
+                    "concept": "Cuota Alumnos",
+                    "detail": "7 alumnos",
+                    "amount": "350000.00",
+                    "currency": "ARS",
+                    "payment_method": "BILLETERA",
+                    "payment_status": "REALIZADO",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(res_income.status_code, 201)
+        tx_id = res_income.json()["transaction"]["id"]
+
+        asiento = Asiento.objects.get(transaction_id=tx_id)
+        self.assertEqual(asiento.user_id, self.user.id)
+        self.assertEqual(asiento.vertical_id, self.v_gimnasio.id)
+        self.assertEqual(asiento.estado, Asiento.Estado.CONFIRMADO)
+
+        detalles = list(
+            AsientoDetalle.objects.filter(asiento=asiento)
+            .select_related("cuenta")
+            .order_by("renglon")
+        )
+        self.assertEqual(len(detalles), 2)
+        # Rengl?n 1 (DEBE): 1.1.01.03 Billeteras Virtuales / Cobradoras
+        self.assertEqual(detalles[0].cuenta.codigo, "1.1.01.03")
+        self.assertEqual(detalles[0].debe, Decimal("350000.00"))
+        self.assertEqual(detalles[0].haber, Decimal("0.00"))
+        # Rengl?n 2 (HABER): 4.1.01.02 Ingresos por Servicios / Honorarios
+        self.assertEqual(detalles[1].cuenta.codigo, "4.1.01.02")
+        self.assertEqual(detalles[1].debe, Decimal("0.00"))
+        self.assertEqual(detalles[1].haber, Decimal("350000.00"))
+
+        # 2. Actualizar la transacci?n a estado PENDIENTE -> Debe cambiar el DEBE a 1.1.03.01 Deudores por Ventas
+        res_update = self.client.post(
+            self.tx_url,
+            data=json.dumps(
+                {
+                    "action": "update",
+                    "id": tx_id,
+                    "date": "2026-10-05",
+                    "vertical": self.v_gimnasio.id,
+                    "transaction_type": "INGRESO",
+                    "concept": "Cuota Alumnos",
+                    "detail": "7 alumnos en cuenta corriente",
+                    "amount": "350000.00",
+                    "currency": "ARS",
+                    "payment_method": "BILLETERA",
+                    "payment_status": "PENDIENTE",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(res_update.status_code, 200)
+        detalles_updated = list(
+            AsientoDetalle.objects.filter(asiento=asiento)
+            .select_related("cuenta")
+            .order_by("renglon")
+        )
+        self.assertEqual(detalles_updated[0].cuenta.codigo, "1.1.03.01")
+        self.assertEqual(detalles_updated[1].cuenta.codigo, "4.1.01.02")
+
+    def test_expense_mappings_capex_debt_and_pending_payables(self):
+        # 1. Sueldo pendiente de pago -> Debe: 5.2.01.01 | Haber: 2.1.03.01 Remuneraciones a Pagar
+        tx_sueldo = Transaction.objects.create(
+            user=self.user,
+            date="2026-10-10",
+            vertical=self.v_gimnasio,
+            transaction_type=Transaction.TransactionType.EXPENSE,
+            concept="Sueldo",
+            detail="Primer sueldo devengado",
+            amount=Decimal("900000.00"),
+            currency=Transaction.Currency.ARS,
+            payment_method=Transaction.PaymentMethod.BANK,
+            payment_status=Transaction.PaymentStatus.PENDING,
+        )
+        det_sueldo = list(
+            tx_sueldo.asiento.detalles.select_related("cuenta").order_by("renglon")
+        )
+        self.assertEqual(det_sueldo[0].cuenta.codigo, "5.2.01.01")
+        self.assertEqual(det_sueldo[1].cuenta.codigo, "2.1.03.01")
+
+        # 2. Compra de discos nuevos cargada como 'Otros gastos' en Efectivo ->
+        #    Se mapea autom?ticamente a 1.2.01.02 Instalaciones, M?quinas y Equipos contra 1.1.01.01 Caja Efectivo
+        tx_capex = Transaction.objects.create(
+            user=self.user,
+            date="2026-10-12",
+            vertical=self.v_gimnasio,
+            transaction_type=Transaction.TransactionType.EXPENSE,
+            concept="Otros gastos",
+            detail="discos nuevos",
+            amount=Decimal("177000.00"),
+            currency=Transaction.Currency.ARS,
+            payment_method=Transaction.PaymentMethod.CASH,
+            payment_status=Transaction.PaymentStatus.PAID,
+        )
+        det_capex = list(
+            tx_capex.asiento.detalles.select_related("cuenta").order_by("renglon")
+        )
+        self.assertEqual(det_capex[0].cuenta.codigo, "1.2.01.02")
+        self.assertEqual(det_capex[1].cuenta.codigo, "1.1.01.01")
+
+        # 3. Pago de cuota de pr?stamo ('Deuda') por Banco ->
+        #    Debe: 2.1.04.01 Pr?stamos CP | Haber: 1.1.01.02 Bancos
+        tx_deuda = Transaction.objects.create(
+            user=self.user,
+            date="2026-10-15",
+            vertical=self.v_gimnasio,
+            transaction_type=Transaction.TransactionType.EXPENSE,
+            concept="Deuda",
+            detail="Cuota Prestamo Banco Provincia",
+            amount=Decimal("620000.00"),
+            currency=Transaction.Currency.ARS,
+            payment_method=Transaction.PaymentMethod.BANK,
+            payment_status=Transaction.PaymentStatus.PAID,
+        )
+        det_deuda = list(
+            tx_deuda.asiento.detalles.select_related("cuenta").order_by("renglon")
+        )
+        self.assertEqual(det_deuda[0].cuenta.codigo, "2.1.04.01")
+        self.assertEqual(det_deuda[1].cuenta.codigo, "1.1.01.02")
+
+        # Verificar igualdad global de partida doble para el usuario
+        totals = AsientoDetalle.objects.filter(
+            asiento__user=self.user
+        ).aggregate(d=Sum("debe"), h=Sum("haber"))
+        self.assertEqual(totals["d"], totals["h"])
+        self.assertEqual(totals["d"], Decimal("1697000.00"))
+
+    def test_closed_accounting_period_blocks_modifications_and_sync_command_is_idempotent(
+        self,
+    ):
+        tx = Transaction.objects.create(
+            user=self.user,
+            date="2026-09-15",
+            vertical=self.v_gimnasio,
+            transaction_type=Transaction.TransactionType.INCOME,
+            concept="Cuota Alumnos",
+            detail="5 alumnos",
+            amount=Decimal("250000.00"),
+            currency=Transaction.Currency.ARS,
+        )
+        periodo = PeriodoContable.objects.get(
+            user=self.user, anio=2026, mes=9
+        )
+        periodo.estado = PeriodoContable.Estado.CERRADO
+        periodo.save(update_fields=["estado"])
+
+        # Intentar registrar otra transacci?n en el per?odo cerrado debe lanzar ValidationError
+        with self.assertRaises(ValidationError):
+            Transaction.objects.create(
+                user=self.user,
+                date="2026-09-20",
+                vertical=self.v_gimnasio,
+                transaction_type=Transaction.TransactionType.EXPENSE,
+                concept="Luz",
+                amount=Decimal("75000.00"),
+                currency=Transaction.Currency.ARS,
+            )
+
+        # Reabrir per?odo y verificar que el comando sync_accounting es 100% idempotente
+        periodo.estado = PeriodoContable.Estado.ABIERTO
+        periodo.save(update_fields=["estado"])
+
+        call_command("sync_accounting")
+        self.assertEqual(Asiento.objects.filter(user=self.user).count(), 1)
+        self.assertEqual(tx.asiento.numero_asiento, 1)
+
+    def test_mandatory_vertical_and_strict_allowed_concepts_validation(self):
+        """
+        Verifica las 2 reglas de integridad de carga en Transacciones:
+        1. Siempre se debe elegir una vertical (rechaza vertical vac?a en create, bulk_save y CSV).
+        2. No se pueden guardar conceptos que no est?n dentro de las opciones disponibles
+           (rechaza conceptos fuera del cat?logo en create, bulk_save y CSV, y normaliza
+           variantes en min?sculas/sin tildes al nombre can?nico del cat?logo).
+        """
+        self.client.force_login(self.user)
+
+        # 1. Intentar crear o guardar en lote sin vertical -> 400 Bad Request
+        res_no_vert = self.client.post(
+            self.tx_url,
+            data=json.dumps(
+                {
+                    "action": "create",
+                    "date": "2026-11-10",
+                    "vertical": "",
+                    "transaction_type": "INGRESO",
+                    "concept": "Cuota Alumnos",
+                    "amount": "100000.00",
+                    "currency": "ARS",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(res_no_vert.status_code, 400)
+        self.assertIn("vertical", res_no_vert.json()["message"].lower())
+        self.assertEqual(Transaction.objects.filter(user=self.user).count(), 0)
+
+        res_bulk_no_vert = self.client.post(
+            self.tx_url,
+            data=json.dumps(
+                {
+                    "action": "bulk_save",
+                    "rows": [
+                        {
+                            "id": None,
+                            "date": "2026-11-10",
+                            "vertical": "",
+                            "transaction_type": "GASTO",
+                            "concept": "Alquiler",
+                            "amount": "200000.00",
+                            "currency": "ARS",
+                        }
+                    ],
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(res_bulk_no_vert.status_code, 400)
+        self.assertIn("vertical", res_bulk_no_vert.json()["message"].lower())
+        self.assertEqual(Transaction.objects.filter(user=self.user).count(), 0)
+
+        # 2. Intentar crear o guardar en lote con un concepto fuera de las opciones disponibles -> 400 Bad Request
+        res_bad_concept = self.client.post(
+            self.tx_url,
+            data=json.dumps(
+                {
+                    "action": "create",
+                    "date": "2026-11-10",
+                    "vertical": self.v_gimnasio.id,
+                    "transaction_type": "GASTO",
+                    "concept": "Concepto Inventado No Permitido",
+                    "amount": "50000.00",
+                    "currency": "ARS",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(res_bad_concept.status_code, 400)
+        self.assertIn("opciones disponibles", res_bad_concept.json()["message"].lower())
+        self.assertEqual(Transaction.objects.filter(user=self.user).count(), 0)
+
+        res_bulk_bad_concept = self.client.post(
+            self.tx_url,
+            data=json.dumps(
+                {
+                    "action": "bulk_save",
+                    "rows": [
+                        {
+                            "id": None,
+                            "date": "2026-11-10",
+                            "vertical": self.v_gimnasio.id,
+                            "transaction_type": "INGRESO",
+                            "concept": "Ingreso Cualquiera Libre",
+                            "amount": "80000.00",
+                            "currency": "ARS",
+                        }
+                    ],
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(res_bulk_bad_concept.status_code, 400)
+        self.assertIn("opciones disponibles", res_bulk_bad_concept.json()["message"].lower())
+        self.assertEqual(Transaction.objects.filter(user=self.user).count(), 0)
+
+        # 3. Importaci?n CSV sin vertical o con concepto inv?lido tambi?n es rechazada
+        csv_no_vert = (
+            "Fecha,Vertical,Tipo,Concepto,Cliente,Detalle,Monto,Moneda\n"
+            "2026-11-10,,Ingreso,Cuota Alumnos,,5 alumnos,150000.00,ARS\n"
+        ).encode("utf-8")
+        res_csv_no_vert = self.client.post(
+            self.tx_url,
+            {
+                "action": "bulk_upload",
+                "file": SimpleUploadedFile("sin_vert.csv", csv_no_vert, content_type="text/csv"),
+            },
+        )
+        self.assertEqual(res_csv_no_vert.status_code, 400)
+        self.assertIn("vertical", res_csv_no_vert.json()["message"].lower())
+
+        csv_bad_concept = (
+            "Fecha,Vertical,Tipo,Concepto,Cliente,Detalle,Monto,Moneda\n"
+            "2026-11-10,Gimnasio Presencial,Gasto,Gasto Inventado,,Detalle,40000.00,ARS\n"
+        ).encode("utf-8")
+        res_csv_bad_concept = self.client.post(
+            self.tx_url,
+            {
+                "action": "bulk_upload",
+                "file": SimpleUploadedFile("mal_concepto.csv", csv_bad_concept, content_type="text/csv"),
+            },
+        )
+        self.assertEqual(res_csv_bad_concept.status_code, 400)
+        self.assertIn("opciones disponibles", res_csv_bad_concept.json()["message"].lower())
+
+        # 4. Concepto v?lido escrito en min?sculas ('cuota alumnos') con vertical activa se normaliza y guarda
+        res_valid = self.client.post(
+            self.tx_url,
+            data=json.dumps(
+                {
+                    "action": "create",
+                    "date": "2026-11-10",
+                    "vertical": self.v_gimnasio.id,
+                    "transaction_type": "INGRESO",
+                    "concept": "  cuota alumnos  ",
+                    "amount": "150000.00",
+                    "currency": "ARS",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(res_valid.status_code, 201)
+        self.assertEqual(res_valid.json()["transaction"]["concept"], "Cuota Alumnos")
