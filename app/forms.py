@@ -677,11 +677,9 @@ class TransactionForm(forms.ModelForm):
             "transaction_type": forms.Select(
                 attrs={"class": "sheet-select"},
             ),
-            "concept": forms.TextInput(
+            "concept": forms.Select(
                 attrs={
-                    "class": "sheet-input",
-                    "placeholder": "Tipo de ingreso o gasto",
-                    "list": "concepts-datalist",
+                    "class": "sheet-select",
                 },
             ),
             "client": forms.Select(

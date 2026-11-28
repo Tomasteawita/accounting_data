@@ -2324,3 +2324,15 @@ class AccountingDoubleEntryEngineTests(TestCase):
         )
         self.assertEqual(res_valid.status_code, 201)
         self.assertEqual(res_valid.json()["transaction"]["concept"], "Cuota Alumnos")
+
+        # 5. La interfaz de Transacciones renderiza Concepto como <select name="concept" class="sheet-select"> igual que Vertical y Tipo
+        res_html = self.client.get(self.tx_url)
+        self.assertEqual(res_html.status_code, 200)
+        self.assertContains(
+            res_html,
+            '<select name="concept" class="sheet-select" disabled required aria-label="Concepto">',
+        )
+        self.assertContains(
+            res_html,
+            '<option value="Cuota Alumnos" selected>Cuota Alumnos</option>',
+        )

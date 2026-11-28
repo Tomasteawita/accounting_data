@@ -171,17 +171,15 @@
                             </select>
                         </td>
                         <td class="cell-concept">
-                            <input
-                                type="text"
-                                name="concept"
-                                list="concepts-datalist"
-                                class="sheet-input"
-                                value="{{ tx.concept }}"
-                                maxlength="150"
-                                placeholder="Tipo de ingreso/gasto"
-                                disabled
-                                required
-                                aria-label="Concepto">
+                            <select name="concept" class="sheet-select" disabled required aria-label="Concepto">
+                                <option value="" {% if not tx.concept %}selected{% endif %}>— Sin concepto —</option>
+                                {% for concept_name in suggested_concepts %}
+                                    <option value="{{ concept_name }}" {% if tx.concept == concept_name %}selected{% endif %}>{{ concept_name }}</option>
+                                {% endfor %}
+                                {% if tx.concept and tx.concept not in suggested_concepts %}
+                                    <option value="{{ tx.concept }}" selected>{{ tx.concept }}</option>
+                                {% endif %}
+                            </select>
                         </td>
                         <td class="cell-client">
                             <input
@@ -344,6 +342,15 @@
             activeVerticals = [];
         }
     }
+    var availableConceptsScript = document.getElementById("available-concepts-data");
+    var availableConcepts = [];
+    if (availableConceptsScript) {
+        try {
+            availableConcepts = JSON.parse(availableConceptsScript.textContent || "[]");
+        } catch (e) {
+            availableConcepts = [];
+        }
+    }
 
     function escapeHTML(str) {
         return String(str || "")
@@ -368,6 +375,22 @@
         if (!isNew && selectedId && !foundInActive && txData.vertical_title) {
             var inactLabel = txData.vertical_title + (txData.vertical_is_active === false ? " (Inactiva)" : "");
             html += '<option value="' + escapeHTML(selectedId) + '" selected data-inactive="true">' + escapeHTML(inactLabel) + "</option>";
+        }
+        return html;
+    }
+
+    function buildConceptOptionsHTML(txData) {
+        var selectedConcept = txData && txData.concept ? String(txData.concept).trim() : "";
+        var html = '<option value=""' + (!selectedConcept ? " selected" : "") + ">— Sin concepto —</option>";
+        var foundInAvailable = false;
+        for (var i = 0; i < availableConcepts.length; i++) {
+            var cName = String(availableConcepts[i]);
+            var isSel = selectedConcept && selectedConcept.toLowerCase() === cName.toLowerCase();
+            if (isSel) foundInAvailable = true;
+            html += '<option value="' + escapeHTML(cName) + '"' + (isSel ? " selected" : "") + ">" + escapeHTML(cName) + "</option>";
+        }
+        if (selectedConcept && !foundInAvailable) {
+            html += '<option value="' + escapeHTML(selectedConcept) + '" selected>' + escapeHTML(selectedConcept) + "</option>";
         }
         return html;
     }
@@ -586,7 +609,9 @@
                 "</select>" +
             "</td>" +
             '<td class="cell-concept">' +
-                '<input type="text" name="concept" list="concepts-datalist" class="sheet-input" maxlength="150" placeholder="Tipo de ingreso/gasto" ' + disabledAttr + ' required aria-label="Concepto">' +
+                '<select name="concept" class="sheet-select" ' + disabledAttr + ' required aria-label="Concepto">' +
+                    buildConceptOptionsHTML(txData) +
+                "</select>" +
             "</td>" +
             '<td class="cell-client">' +
                 '<input type="text" name="client" list="clients-datalist" class="sheet-input" maxlength="150" placeholder="Nombre de cliente" ' + disabledAttr + ' aria-label="Cliente">' +
@@ -623,7 +648,7 @@
                 "</div>" +
             "</td>";
 
-        var conceptInput = tr.querySelector("input[name='concept']");
+        var conceptInput = tr.querySelector("select[name='concept'], input[name='concept']");
         if (conceptInput) conceptInput.value = conceptVal;
         var clientInput = tr.querySelector("input[name='client']");
         if (clientInput) clientInput.value = clientNameVal;
@@ -652,7 +677,7 @@
         var dateInput = tr.querySelector("input[name='date']");
         var verticalSelect = tr.querySelector("select[name='vertical']");
         var typeSelect = tr.querySelector("select[name='transaction_type']");
-        var conceptInput = tr.querySelector("input[name='concept']");
+        var conceptInput = tr.querySelector("select[name='concept'], input[name='concept']");
         var clientInput = tr.querySelector("input[name='client']");
         var detailInput = tr.querySelector("input[name='detail']");
         var amountInput = tr.querySelector("input[name='amount']");
@@ -736,7 +761,7 @@
                 var rowToEdit = editBtn.closest("tr.sheet-row");
                 if (rowToEdit) {
                     setRowEditable(rowToEdit, true);
-                    var firstInput = rowToEdit.querySelector("input[name='concept']") || rowToEdit.querySelector("input");
+                    var firstInput = rowToEdit.querySelector("select[name='concept'], input[name='concept']") || rowToEdit.querySelector("select, input");
                     if (firstInput) firstInput.focus();
                 }
                 return;
@@ -821,6 +846,12 @@
             }
 
             var availableConceptsMap = {};
+            for (var aIdx = 0; aIdx < availableConcepts.length; aIdx++) {
+                var aVal = String(availableConcepts[aIdx] || "").trim();
+                if (aVal) {
+                    availableConceptsMap[normalizeConceptJsKey(aVal)] = aVal;
+                }
+            }
             var conceptsOpts = document.querySelectorAll("#concepts-datalist option");
             for (var cIdx = 0; cIdx < conceptsOpts.length; cIdx++) {
                 var optVal = (conceptsOpts[cIdx].value || "").trim();
@@ -846,7 +877,7 @@
 
                 var normConcept = normalizeConceptJsKey(rowPayload.concept);
                 if (!normConcept || !availableConceptsMap[normConcept]) {
-                    var conceptField = currentTr.querySelector("input[name='concept']");
+                    var conceptField = currentTr.querySelector("select[name='concept'], input[name='concept']");
                     if (conceptField) conceptField.focus();
                     showBanner(
                         "Error de validaci\u00f3n (Fila " + (i + 1) + "): El concepto '" + (rowPayload.concept || "") + "' no se encuentra dentro de las opciones disponibles.",
@@ -856,7 +887,7 @@
                 }
 
                 rowPayload.concept = availableConceptsMap[normConcept];
-                var conceptEl = currentTr.querySelector("input[name='concept']");
+                var conceptEl = currentTr.querySelector("select[name='concept'], input[name='concept']");
                 if (conceptEl) conceptEl.value = rowPayload.concept;
 
                 payloadRows.push(rowPayload);
