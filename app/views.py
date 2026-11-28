@@ -38,7 +38,7 @@ from django.utils.http import urlsafe_base64_decode
 from django.views.decorators.http import require_http_methods
 
 from .accounting import (
-    BASE_MAPPING_RULES,
+    get_available_concepts_list,
     infer_normalized_concept_from_detail,
     sync_transactions_batch,
     validate_and_normalize_concept,
@@ -2236,6 +2236,7 @@ def transactions_view(request):
                 {
                     "status": "ok",
                     "active_verticals": _get_active_verticals_list(request.user),
+                    "available_concepts": get_available_concepts_list(user=request.user),
                     "transactions": [
                         _serialize_transaction(tx) for tx in page_obj.object_list
                     ],
@@ -2247,11 +2248,7 @@ def transactions_view(request):
         active_verticals = Vertical.objects.filter(
             user=request.user, is_active=True
         ).order_by("title")
-        suggested_concepts = [
-            rule["display_concept"]
-            for rule in BASE_MAPPING_RULES
-            if rule["concept_key"] != "*"
-        ]
+        suggested_concepts = get_available_concepts_list(user=request.user)
         form = TransactionForm(user=request.user)
         upload_form = TransactionBulkUploadForm()
         return render(
@@ -2323,6 +2320,7 @@ def transactions_view(request):
                 "imported_count": len(created_records),
                 "clients": all_clients,
                 "active_verticals": _get_active_verticals_list(request.user),
+                    "available_concepts": get_available_concepts_list(user=request.user),
                 "transactions": [
                     _serialize_transaction(tx) for tx in page_obj.object_list
                 ],
@@ -2351,6 +2349,7 @@ def transactions_view(request):
                 "message": "Transacción eliminada correctamente.",
                 "deleted_id": deleted_id,
                 "active_verticals": _get_active_verticals_list(request.user),
+                    "available_concepts": get_available_concepts_list(user=request.user),
                 "transactions": [
                     _serialize_transaction(item) for item in page_obj.object_list
                 ],
@@ -2407,6 +2406,7 @@ def transactions_view(request):
                 "message": f"Cambios confirmados: {len(saved_instances)} registro(s) guardado(s).",
                 "clients": all_clients,
                 "active_verticals": _get_active_verticals_list(request.user),
+                    "available_concepts": get_available_concepts_list(user=request.user),
                 "saved_transactions": [_serialize_transaction(tx) for tx in saved_instances],
                 "transactions": [
                     _serialize_transaction(tx) for tx in page_obj.object_list
@@ -2445,6 +2445,7 @@ def transactions_view(request):
                 ),
                 "clients": all_clients,
                 "active_verticals": _get_active_verticals_list(request.user),
+                    "available_concepts": get_available_concepts_list(user=request.user),
                 "transaction": _serialize_transaction(tx_obj),
             },
             status=status_code,

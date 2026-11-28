@@ -503,6 +503,9 @@
             if (Array.isArray(result.data.active_verticals)) {
                 activeVerticals = result.data.active_verticals;
             }
+            if (Array.isArray(result.data.available_concepts)) {
+                availableConcepts = result.data.available_concepts;
+            }
             if (Array.isArray(result.data.transactions)) {
                 renderAllRows(result.data.transactions);
             }
